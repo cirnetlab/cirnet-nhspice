@@ -1,1 +1,1 @@
-# cirnet-core-spice
+# cirnet-nhspice
