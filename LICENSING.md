@@ -1,8 +1,8 @@
 # Licensing — cirnet-nhspice
 
-CIRNETLAB's [organization licensing policy](https://github.com/cirnetlab/.github/blob/main/LICENSING.md) establishes a proprietary-first direction for future materials whose rights have been verified.
+The [CIRNETLAB organization licensing policy](https://github.com/cirnetlab/.github/blob/main/LICENSING.md) applies to eligible materials in this repository.
 
-**Status: licensing transition pending ownership and compliance review.** This document does not change any existing license grant. Preserve existing license texts, copyright notices, historical grants and third-party terms. Multiple license texts alone do not establish dual licensing. No new proprietary restrictions apply to existing open-source grants.
+**Status: licensing transition pending ownership and compliance review.** Preserve existing license texts, copyright notices, historical grants and third-party terms.
 
 ## Repository-specific review
 
