@@ -1,0 +1,209 @@
+name: Verify NHSPICE candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      allow_parser_downloads:
+        description: Allow the native parser toolchain download for this run
+        type: boolean
+        default: false
+      allow_rust_downloads:
+        description: Allow retrieval of dependencies listed in Cargo.lock
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  OMP_NUM_THREADS: '1'
+  OMP_THREAD_LIMIT: '1'
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and test native CMake targets
+        env:
+          ALLOW_PARSER_DOWNLOADS: ${{ inputs.allow_parser_downloads }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'nhspice'
+          $parser = Join-Path $root 'winflexbison'
+          $bison = Get-Command win_bison.exe -ErrorAction SilentlyContinue
+          $flex = Get-Command win_flex.exe -ErrorAction SilentlyContinue
+          if (-not ($bison -and $flex)) {
+            if ($env:ALLOW_PARSER_DOWNLOADS -ne 'true') {
+              throw 'WinFlexBison is required. Enable the parser download for an authorized run.'
+            }
+            New-Item -ItemType Directory -Force $root | Out-Null
+            $archive = Join-Path $root 'win_flex_bison-2.5.25.zip'
+            Invoke-WebRequest -Uri 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip' -OutFile $archive
+            $expected = '8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135'
+            if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $expected) {
+              throw 'WinFlexBison archive SHA-256 mismatch.'
+            }
+            Expand-Archive -Path $archive -DestinationPath $parser
+            $env:Path = "$parser;$env:Path"
+            $bison = Get-Command win_bison.exe
+            $flex = Get-Command win_flex.exe
+          }
+
+          & $bison.Source --version
+          & $flex.Source --version
+          cmake --version
+          git rev-parse HEAD
+
+          $options = @(
+            '-DNGSPICE_WINGUI=OFF', '-DNGSPICE_ENABLE_XSPICE=ON',
+            '-DNGSPICE_ENABLE_CODEMODELS=ON', '-DNGSPICE_ENABLE_CIDER=ON',
+            '-DNGSPICE_ENABLE_KLU=ON', '-DNGSPICE_KLU_PROVIDER=bundled',
+            '-DNGSPICE_ENABLE_OPENMP=OFF', '-DNGSPICE_ENABLE_OSDI=OFF',
+            '-DNGSPICE_WITH_FFTW3=OFF', '-DNGSPICE_WITH_SNDFILE=OFF',
+            '-DNGSPICE_WITH_READLINE=none',
+            "-DBISON_EXECUTABLE=$($bison.Source)", "-DFLEX_EXECUTABLE=$($flex.Source)"
+          )
+          $native = Join-Path $root 'native'
+          $shared = Join-Path $root 'shared'
+          cmake -S . -B $native -G 'Visual Studio 17 2022' -A x64 -DNGSPICE_BUILD_SHARED=OFF @options
+          cmake --build $native --config Release --parallel 3 -- /nodeReuse:false
+          ctest --test-dir $native -C Release --output-on-failure --no-tests=error --parallel 4
+          cmake -S . -B $shared -G 'Visual Studio 17 2022' -A x64 -DNGSPICE_BUILD_SHARED=ON @options
+          cmake --build $shared --config Release --parallel 3 -- /nodeReuse:false
+      - name: Verify C ABI, Rust worker and standalone package
+        env:
+          ALLOW_RUST_DOWNLOADS: ${{ inputs.allow_rust_downloads }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'nhspice'
+          $env:NHSPICE_NATIVE_LIB_DIR = Join-Path $root 'shared/src/Release'
+          $env:CARGO_TARGET_DIR = Join-Path $root 'cargo-target'
+          $dll = Join-Path $env:NHSPICE_NATIVE_LIB_DIR 'ngspice.dll'
+          $originalPath = $env:Path
+          $env:Path = "$env:NHSPICE_NATIVE_LIB_DIR;$env:Path"
+
+          python --version
+          rustc -vV
+          cargo fmt --all -- --check
+          python src/nhspice/test_native_abi.py $dll
+          python src/nhspice/test_stream_abi.py $dll
+          python src/nhspice/test_sweep_abi.py $dll
+          if ($env:ALLOW_RUST_DOWNLOADS -eq 'true') {
+            cargo fetch --locked
+          }
+          cargo test --workspace --release --offline --locked
+          cargo build --workspace --release --offline --locked
+
+          $package = Join-Path $root 'package'
+          $fixture = Join-Path $root 'divider.cir'
+          New-Item -ItemType Directory $package | Out-Null
+          Copy-Item -LiteralPath $dll -Destination $package
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/nhspice.exe') -Destination $package
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/nhspice-worker.exe') -Destination $package
+          @('V1 in 0 10', 'R1 in out 2000', 'R2 out 0 3000') | Set-Content -Encoding ascii $fixture
+          $env:Path = $originalPath
+          Remove-Item Env:NHSPICE_NATIVE_LIB_DIR
+          Push-Location $package
+          try {
+            $rows = & (Join-Path $package 'nhspice.exe') $fixture out op
+            if (($rows -join "`n") -ne "seconds,volts`n0.00000000000000000e0,6.00000000000000000e0") {
+              throw "Unexpected voltage divider output: $rows"
+            }
+            Get-ChildItem -File | Sort-Object Name | Get-FileHash -Algorithm SHA256 |
+              ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+          } finally {
+            Pop-Location
+          }
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and test native Autotools targets
+        env:
+          ALLOW_PARSER_DOWNLOADS: ${{ inputs.allow_parser_downloads }}
+        run: |
+          if ! command -v bison || ! command -v flex || ! command -v yacc; then
+            if [[ "$ALLOW_PARSER_DOWNLOADS" != true ]]; then
+              echo 'Bison, Flex and yacc are required. Enable the parser download for an authorized run.' >&2
+              exit 1
+            fi
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bison flex
+          fi
+          bison --version
+          flex --version
+          yacc --version
+          gcc --version
+          git rev-parse HEAD
+
+          source_dir=$PWD
+          root="$RUNNER_TEMP/nhspice"
+          mkdir -p "$root/native" "$root/shared"
+          ./autogen.sh
+          options=(
+            --without-x --without-readline --without-editline --without-fftw3
+            --enable-xspice --enable-cider --enable-klu --disable-osdi --disable-openmp
+            CFLAGS=-O2
+          )
+          cd "$root/native"
+          "$source_dir/configure" "${options[@]}"
+          make -j 4
+          make -j 4 check
+          for fixture in diode/diode resistor/sires; do
+            src/ngspice -n -b "$source_dir/examples/cider/$fixture.cir" | tee cider.log
+            grep -Eq '^No\. of Data Rows +: [1-9][0-9]*' cider.log
+          done
+          cd "$root/shared"
+          "$source_dir/configure" --with-ngshared "${options[@]}"
+          make -j 4
+      - name: Verify C ABI, Rust worker and standalone package
+        env:
+          ALLOW_RUST_DOWNLOADS: ${{ inputs.allow_rust_downloads }}
+        run: |
+          root="$RUNNER_TEMP/nhspice"
+          export NHSPICE_NATIVE_LIB_DIR="$root/shared/src/.libs"
+          export LD_LIBRARY_PATH="$NHSPICE_NATIVE_LIB_DIR"
+          export CARGO_TARGET_DIR="$root/cargo-target"
+          library="$NHSPICE_NATIVE_LIB_DIR/libngspice.so"
+
+          python3 --version
+          rustc -vV
+          python3 src/nhspice/test_native_abi.py "$library"
+          python3 src/nhspice/test_stream_abi.py "$library"
+          python3 src/nhspice/test_sweep_abi.py "$library"
+          if [[ "$ALLOW_RUST_DOWNLOADS" == true ]]; then
+            cargo fetch --locked
+          fi
+          cargo test --workspace --release --offline --locked
+          cargo build --workspace --release --offline --locked
+
+          package="$root/package"
+          fixture="$root/divider.cir"
+          mkdir "$package"
+          soname=$(objdump -p "$library" | awk '$1 == "SONAME" { print $2 }')
+          test -n "$soname"
+          cp -L "$library" "$package/$soname"
+          cp "$CARGO_TARGET_DIR"/release/{nhspice,nhspice-worker} "$package/"
+          printf '%s\n' 'V1 in 0 10' 'R1 in out 2000' 'R2 out 0 3000' > "$fixture"
+          cd "$package"
+          rows=$(env -u LD_LIBRARY_PATH -u NHSPICE_NATIVE_LIB_DIR ./nhspice "$fixture" out op)
+          expected=$(printf '%s\n' 'seconds,volts' '0.00000000000000000e0,6.00000000000000000e0')
+          if [[ "$rows" != "$expected" ]]; then
+            printf 'Unexpected voltage divider output: %s\n' "$rows" >&2
+            exit 1
+          fi
+          sha256sum -- ./*

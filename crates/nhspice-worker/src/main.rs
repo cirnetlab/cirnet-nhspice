@@ -1,3 +1,7 @@
+mod csep_worker;
+mod model_assets;
+mod model_module;
+
 use nhspice::{local, Sample};
 use nhspice_sys as native;
 use std::{
@@ -83,13 +87,41 @@ fn serve(mut output: impl Write) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--standalone-job"))
-        || args.next().is_some()
-    {
-        eprintln!("expected a matching NHSPICE standalone client");
-        return ExitCode::from(2);
-    }
-    if let Err(error) = serve(io::stdout().lock()) {
+    let mode = args.next();
+    let result = match (
+        mode.as_deref().and_then(std::ffi::OsStr::to_str),
+        args.next(),
+    ) {
+        (Some("--standalone-job"), None) => serve(io::stdout().lock()),
+        (Some("--csep"), None) => csep_worker::serve(None),
+        (Some("--csep-models"), Some(root)) => {
+            let module = args.next();
+            let digest = args.next();
+            let numerical = args.next();
+            match (module.as_deref(), digest.as_deref(), args.next()) {
+                (Some(module), Some(digest), None) => digest
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("invalid model module digest"))
+                    .and_then(|digest| {
+                        model_assets::ModelAssets::open(
+                            std::path::Path::new(&root),
+                            std::path::Path::new(module),
+                            digest,
+                            numerical.as_deref().map(std::path::Path::new),
+                        )
+                    })
+                    .and_then(|models| csep_worker::serve(Some(&models))),
+                _ => Err(io::Error::other(
+                    "expected model package, module and module digest",
+                )),
+            }
+        }
+        _ => {
+            eprintln!("expected --standalone-job, --csep or --csep-models");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(error) = result {
         eprintln!("NHSPICE worker: {error}");
         return ExitCode::FAILURE;
     }

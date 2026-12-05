@@ -199,6 +199,23 @@ static bool interpolated = FALSE;
 static double *valueold, *valuenew;
 
 static bool savenone = FALSE;
+#ifdef SHARED_MODULE
+static bool nhspice_bounded_plot;
+
+void nhspice_set_bounded_plot(bool enabled)
+{
+    nhspice_bounded_plot = enabled;
+}
+#endif
+
+static bool retain_one_point(void)
+{
+#ifdef SHARED_MODULE
+    return savenone || nhspice_bounded_plot;
+#else
+    return savenone;
+#endif
+}
 
 /* The two "begin plot" routines share all their internals... */
 
@@ -221,6 +238,8 @@ OUTpBeginPlot(CKTcircuit *circuitPtr, JOB *analysisPtr,
                       analName, refName, refType, numNames,
                       dataNames, dataType, FALSE,
                       plotPtr);
+    if (ret != OK)
+        return ret;
     plot = *plotPtr;
     n = plot->numData;
 
@@ -544,6 +563,14 @@ beginPlot(JOB *analysisPtr, CKTcircuit *circuitPtr, char *cktName, char *analNam
             tfree(saves);
             tfree(savesused);
         }
+
+#ifdef SHARED_MODULE
+        if (nhspice_bounded_plot && run->numData == 0) {
+            freeRun(run);
+            *runp = NULL;
+            return E_NOTFOUND;
+        }
+#endif
 
 #if 0
         if (numNames &&
@@ -1280,7 +1307,7 @@ plotInit(runDesc *run)
 static inline int
 vlength2delta(int len)
 {
-    if (savenone)
+    if (retain_one_point())
         return 1;        /* We need just a vector length of 1 */
 
     /* TSTOP / TSTEP */
@@ -1321,7 +1348,7 @@ vlength2delta(int len)
 void
 AddRealValueToVector(struct dvec *v, double value)
 {
-    if (savenone)
+    if (retain_one_point())
         v->v_length = 0;        /* always save new data to same location */
 
     if (v->v_length >= v->v_alloc_length)
@@ -1350,7 +1377,7 @@ plotAddComplexValue(dataDesc *desc, IFcomplex value)
 {
     struct dvec *v = desc->vec;
 
-    if (savenone)
+    if (retain_one_point())
         v->v_length = 0;
 
     if (v->v_length >= v->v_alloc_length)

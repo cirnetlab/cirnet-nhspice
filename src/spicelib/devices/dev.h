@@ -9,6 +9,7 @@ IFdevice **devices_ptr(void);
 SPICEdev **devices(void);
 #ifdef XSPICE
 int load_opus(const char *);
+int nhspice_load_opus(const char *);
 int DEVflag(int type);
 #endif
 #ifdef DEVLIB

@@ -308,7 +308,7 @@ extern IFsimulator SIMinfo;
 extern struct comm spcp_coms[ ];
 extern void DevInit(void);
 extern wordlist *cp_varwl(struct variable *var);
-extern void create_circbyline(char *line, bool reset, bool lastline);
+extern int create_circbyline(char *line, bool reset, bool lastline);
 
 static int SIMinit(IFfrontEnd *frontEnd, IFsimulator **simulator);
 
@@ -1244,8 +1244,9 @@ pvector_info  ngGet_Vec_Info(char* vecname)
    pointer to an array of char* .
    Last entry in array has to be NULL
 */
-IMPEXP
-int ngSpice_Circ(char** circa){
+static int
+load_circ(char **circa, bool strict)
+{
     int entries = 0, i;
     char* newline;
     bool reset = FALSE, lastline = FALSE;
@@ -1271,12 +1272,26 @@ int ngSpice_Circ(char** circa){
                 reset = FALSE;
             if (i == entries - 1)
                 lastline = TRUE;
-            create_circbyline(newline, reset, lastline);
+            int status = create_circbyline(newline, reset, lastline);
+            if (strict && status != 0)
+                return status;
         }
         return 0;
     }
     /* upon error */
     return 1;
+}
+
+
+IMPEXP
+int ngSpice_Circ(char **circa)
+{
+    return load_circ(circa, false);
+}
+
+int nhspice_shared_load(char **circa)
+{
+    return load_circ(circa, true);
 }
 
 

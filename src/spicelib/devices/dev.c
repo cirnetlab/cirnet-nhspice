@@ -400,29 +400,13 @@ int add_udn(int n,Evt_Udn_Info_t **udns){
 }
 
 
-int load_opus(const char *name)
+static int register_opus(void *lib)
 {
-    void *lib = NULL;
     char *msg;
     int num;
     SPICEdev **devs;
     Evt_Udn_Info_t **udns;
     funptr_t fetch;
-
-    lib = dlopen(name, RTLD_NOW);
-//    fprintf(stdout, "Lib %s has handle %p\n", name, lib);
-    if (!lib) {
-        int acc = access(name, F_OK);
-        if (acc != 0) {
-            fprintf(stderr, "Error opening code model \"%s\": No such file or directory!\n",
-                name);
-        }
-        else
-            fprintf(stderr, "Error opening code model \"%s\"\n", name);
-
-        return 1;
-    }
-
 
     /* Get code models defined by the library */
     if ((fetch = dlsym(lib, "CMdevNum")) != (funptr_t) NULL) {
@@ -495,7 +479,73 @@ int load_opus(const char *name)
     }
 
     return 0;
-} /* end of function load_opus */
+}
+
+int load_opus(const char *name)
+{
+    void *lib;
+
+    lib = dlopen(name, RTLD_NOW);
+//    fprintf(stdout, "Lib %s has handle %p\n", name, lib);
+    if (!lib) {
+        int acc = access(name, F_OK);
+        if (acc != 0) {
+            fprintf(stderr, "Error opening code model \"%s\": No such file or directory!\n",
+                name);
+        }
+        else
+            fprintf(stderr, "Error opening code model \"%s\"\n", name);
+
+        return 1;
+    }
+
+    return register_opus(lib);
+}
+
+
+int nhspice_load_opus(const char *name)
+{
+    void *lib;
+
+    if (!name || !*name)
+        return 1;
+
+#if defined(__MINGW32__) || defined(HAS_WINGUI) || defined(_MSC_VER)
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, NULL, 0);
+    if (size <= 0 || size > 32767)
+        return 1;
+
+    wchar_t *path = TMALLOC(wchar_t, size);
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, path, size)) {
+        tfree(path);
+        return 1;
+    }
+
+    /* Accept only fully qualified local paths, including the Win32 long-path form. */
+    const wchar_t *drive = path;
+    if (!wcsncmp(drive, L"\\\\?\\", 4))
+        drive += 4;
+    if (!((drive[0] >= L'A' && drive[0] <= L'Z') || (drive[0] >= L'a' && drive[0] <= L'z')) ||
+        drive[1] != L':' || drive[2] != L'\\' || !drive[3] ||
+        wcspbrk(drive + 3, L"/:*?\"<>|")) {
+        tfree(path);
+        return 1;
+    }
+
+    lib = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    tfree(path);
+#else
+    if (name[0] != '/')
+        return 1;
+    lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
+
+    if (!lib) {
+        fputs("Error opening trusted XSPICE code model\n", stderr);
+        return 1;
+    }
+    return register_opus(lib);
+}
 
 
 

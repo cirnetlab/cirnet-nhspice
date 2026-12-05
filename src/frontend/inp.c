@@ -50,7 +50,7 @@ static struct card *mc_deck = NULL;
 static struct card *recent_deck = NULL;
 
 static void cktislinear(CKTcircuit *ckt, struct card *deck);
-void create_circbyline(char *line, bool reset, bool lastline);
+int create_circbyline(char *line, bool reset, bool lastline);
 static bool doedit(char *filename);
 static void dotifeval(struct card *deck);
 static void eval_agauss(struct card *deck, char *fcn);
@@ -2161,7 +2161,7 @@ static void cktislinear(CKTcircuit *ckt, struct card *deck)
 char **circarray;
 
 
-void create_circbyline(char *line, bool reset, bool lastline)
+int create_circbyline(char *line, bool reset, bool lastline)
 {
     static unsigned int linec = 0;
     static unsigned int n_elem_alloc = 0;
@@ -2181,7 +2181,7 @@ void create_circbyline(char *line, bool reset, bool lastline)
     char *p_src = skip_ws(line);
     /* An empty line may have been received. Skip it. */
     if (*p_src == '\0') {
-        return;
+        return 0;
     }
     /* Remove any leading whitespace by shifting */
     if (p_src != line) {
@@ -2204,15 +2204,17 @@ void create_circbyline(char *line, bool reset, bool lastline)
      * elsewhere */
     if (ciprefix(".end", line) && (line[4] == '\0' || isspace_c(line[4]))) {
         circarray[linec] = NULL; /* terminate the deck */
-        inp_spsource((FILE *) NULL, FALSE, NULL, TRUE); /* process */
+        int status = inp_spsource(NULL, FALSE, NULL, TRUE);
         tfree(circarray); /* set to empty */
         linec = 0;
         n_elem_alloc = 0;
+        return status;
     }
     /* If the .end statement is missing */
     else if (lastline) {
         fprintf(stderr, "Error: .end statement is missing in netlist!\n");
     }
+    return lastline ? 1 : 0;
 } /* end of function create_circbyline */
 
 

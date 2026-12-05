@@ -214,6 +214,11 @@ if_inpdeck(struct card *deck, INPtables **tab)
 }
 
 
+#ifdef SHARED_MODULE
+/* Raw result before if_run normalizes errors for the ngspice frontend. */
+int nhspice_last_analysis_result;
+#endif
+
 /* Do a run of the circuit, of the given type. Type "resume" is
  * special -- it means to resume whatever simulation that was in
  * progress. The return value of this routine is 0 if the exit was ok,
@@ -387,7 +392,11 @@ if_run(CKTcircuit *ckt, char *what, wordlist *args, INPtables *tab)
         /*CDHW Run the analysis pointed to by ci_curTask CDHW*/
 
         ft_curckt->ci_curOpt = ft_curckt->ci_defOpt;
-        if ((err = ft_sim->doAnalyses (ckt, 1, ft_curckt->ci_curTask)) != OK) {
+        err = ft_sim->doAnalyses(ckt, 1, ft_curckt->ci_curTask);
+#ifdef SHARED_MODULE
+        nhspice_last_analysis_result = err;
+#endif
+        if (err != OK) {
             ft_sperror(err, "doAnalyses");
             /* wrd_end(); */
             if (err == E_PAUSE)

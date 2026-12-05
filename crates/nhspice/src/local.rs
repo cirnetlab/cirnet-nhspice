@@ -24,13 +24,13 @@ fn bytes<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     input.read_exact(&mut data)?;
     Ok(data)
 }
-fn read_u32(input: &mut impl Read) -> io::Result<u32> {
+pub(crate) fn read_u32(input: &mut impl Read) -> io::Result<u32> {
     Ok(u32::from_le_bytes(bytes(input)?))
 }
-fn read_f64(input: &mut impl Read) -> io::Result<f64> {
+pub(crate) fn read_f64(input: &mut impl Read) -> io::Result<f64> {
     Ok(f64::from_le_bytes(bytes(input)?))
 }
-fn read_string(input: &mut impl Read, size: usize) -> io::Result<String> {
+pub(crate) fn read_string(input: &mut impl Read, size: usize) -> io::Result<String> {
     let mut buffer = vec![0; size];
     input.read_exact(&mut buffer)?;
     String::from_utf8(buffer).map_err(|_| invalid())
@@ -58,6 +58,10 @@ pub fn read_request(input: &mut impl Read) -> io::Result<Input> {
     if bytes::<4>(input)? != REQUEST {
         return Err(invalid());
     }
+    read_job_fields(input)
+}
+
+pub(crate) fn read_job_fields(input: &mut impl Read) -> io::Result<Input> {
     let deck = read_u32(input)? as usize;
     let node = read_u32(input)? as usize;
     let max_samples = read_u32(input)?;
