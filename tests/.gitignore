@@ -1,0 +1,12 @@
+*.test
+*.log
+/bsim4/bsim4.out
+*.vcd
+
+ngspiceCkt
+hspiceCkt
+
+/xspice/digital/spinit
+/xspice/analog/spinit
+
+results/

@@ -1,0 +1,6 @@
+[package]
+name = "nhspice-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+links = "ngspice"

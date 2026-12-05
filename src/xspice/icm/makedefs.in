@@ -1,0 +1,80 @@
+# -*- makefile -*-
+
+# Edit this file to set global include paths,
+# compiler info and subdirs
+
+# Directory sturcture
+SHELL = @SHELL@
+srcdir = @srcdir@
+top_builddir = ../../..
+top_srcdir = @top_srcdir@
+subdir = src/xspice/icm
+MKDIR_P = @MKDIR_P@
+uname = $(shell uname)
+
+# C compiler to use
+CC = @CC@
+CFLAGS = @CFLAGS@
+VIS_CFLAGS = @VIS_CFLAGS@
+EXEEXT = @EXEEXT@
+BUILD_EXEEXT = @BUILD_EXEEXT@
+
+# Spice header include path
+# include path of an external SuiteSparse KLU (empty for the bundled KLU)
+KLU_CPPFLAGS = @SUITESPARSE_KLU_CFLAGS@
+INCLUDES = -I$(top_builddir)/src/include -I$(top_srcdir)/src/include $(KLU_CPPFLAGS)
+
+# CFLAGS to use here
+EXTRA_CFLAGS = -fPIC -Wshadow
+DEPFLAGS = -MD -MF
+ISMINGW = $(shell uname | grep -c "MINGW32")
+ifeq ($(ISMINGW), 1)
+  EXTRA_CFLAGS = -Wshadow
+endif
+ISCYGWIN = $(shell uname | grep -c "CYGWIN")
+ifeq ($(ISCYGWIN), 1)
+  EXTRA_CFLAGS =
+endif
+ISSUNOS = $(shell uname | grep -c "SunOS")
+ifeq ($(ISSUNOS), 1)
+  ifneq "$(CC)" "gcc"
+    EXTRA_CFLAGS = -KPIC
+    DEPFLAGS = -xMD -xMF
+  endif
+endif
+
+# Path to the cmpp utility
+CMPP = @CMPP@
+
+LIBS = -lm
+
+# Flags to use when linking shared library
+LDFLAGS = -shared
+ifeq ($(ISMINGW), 1)
+  LDFLAGS = -shared @LDFLAGS@
+endif
+ifeq "$(strip $(uname))" "Darwin"
+  # -flat_namespace/-undefined suppress are deprecated by the modern macOS
+  # linker; dynamic_lookup resolves the codemodels' ngspice symbols at load
+  LDFLAGS = -bundle -undefined dynamic_lookup
+endif
+ifeq "$(strip $(uname))" "SunOS"
+  ifneq "$(CC)" "gcc"
+    LDFLAGS = -G
+  endif
+endif
+
+# Install instructions
+
+INSTALL = @INSTALL@
+INSTALL_DATA = @INSTALL_DATA@
+INSTALL_PROGRAM = @INSTALL_PROGRAM@
+
+prefix = @prefix@
+exec_prefix = @exec_prefix@
+libdir = @libdir@
+pkglibdir = $(libdir)/@PACKAGE@
+datarootdir = @datarootdir@
+datadir = @datadir@
+pkgdatadir = $(datadir)/@PACKAGE@
+
