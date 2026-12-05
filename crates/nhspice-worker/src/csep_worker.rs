@@ -22,6 +22,7 @@ const CONTAINMENT: i32 = 8;
 const PROTOCOL: i32 = 9;
 const TIMEOUT: i32 = 10;
 const DEADLINE: Duration = Duration::from_secs(30);
+const EVENT_LATENCY: Duration = Duration::from_millis(5);
 
 struct Stream {
     id: csep::JobId,
@@ -37,9 +38,80 @@ struct Stream {
     published: u32,
     event_channels: usize,
     events_published: u32,
+    event_batch: Vec<csep::EventPoint>,
+    event_started: Option<Instant>,
 }
 
 impl Stream {
+    fn new(
+        id: csep::JobId,
+        stop: Arc<AtomicI32>,
+        tx: SyncSender<csep::Frame>,
+        layout: (u8, usize, bool, usize),
+    ) -> Self {
+        let (chunk_kind, channels, complex, event_channels) = layout;
+        let row_width = if chunk_kind == csep::CHUNK {
+            2
+        } else {
+            1 + 2 * channels
+        };
+        Self {
+            id,
+            stop,
+            deadline: Instant::now() + DEADLINE,
+            tx,
+            batch: Vec::with_capacity(csep::CHUNK_SAMPLES * row_width),
+            batched: 0,
+            chunk_kind,
+            channels,
+            complex,
+            sequence: 0,
+            published: 0,
+            event_channels,
+            events_published: 0,
+            event_batch: Vec::with_capacity(if event_channels == 0 {
+                0
+            } else {
+                csep::CHUNK_SAMPLES
+            }),
+            event_started: None,
+        }
+    }
+
+    fn flush_events(&mut self) -> io::Result<()> {
+        if !self.event_batch.is_empty() {
+            self.push(
+                csep::event_chunk(self.id, self.sequence, &self.event_batch),
+                false,
+            )?;
+            self.sequence += 1;
+            self.events_published += self.event_batch.len() as u32;
+            self.event_batch.clear();
+            self.event_started = None;
+        }
+        Ok(())
+    }
+
+    fn flush_due_events(&mut self, now: Instant) -> io::Result<()> {
+        if self
+            .event_started
+            .is_some_and(|start| now.duration_since(start) >= EVENT_LATENCY)
+        {
+            self.flush_events()?;
+        }
+        Ok(())
+    }
+
+    fn emit_event(&mut self, event: csep::EventPoint, now: Instant) -> io::Result<()> {
+        self.event_started.get_or_insert(now);
+        self.event_batch.push(event);
+        if self.events_published == 0 || self.event_batch.len() == csep::CHUNK_SAMPLES {
+            self.flush_events()
+        } else {
+            self.flush_due_events(now)
+        }
+    }
+
     fn outcome(&self) -> i32 {
         let reason = self.stop.load(Ordering::Acquire);
         if reason != OK {
@@ -136,8 +208,15 @@ impl Stream {
 }
 
 unsafe extern "C" fn cancelled(context: *mut c_void) -> i32 {
-    // Native owns the stack-scoped context for the duration of its synchronous call.
-    i32::from(unsafe { &*context.cast::<Stream>() }.outcome() != OK)
+    // Native calls synchronously, including at accepted points during event-only runs.
+    let stream = unsafe { &mut *context.cast::<Stream>() };
+    if stream.outcome() != OK {
+        return 1;
+    }
+    if stream.event_started.is_some() && stream.flush_due_events(Instant::now()).is_err() {
+        return stream.stop_with(TIMEOUT);
+    }
+    0
 }
 
 unsafe extern "C" fn point(axis: f64, real: f64, imag: f64, context: *mut c_void) -> i32 {
@@ -184,17 +263,12 @@ unsafe extern "C" fn event(
         state: state as u8,
         strength: strength as u8,
     };
-    if stream
-        .push(
-            csep::event_chunk(stream.id, stream.sequence, &[sample]),
-            false,
-        )
-        .is_err()
-    {
+    if stream.outcome() != OK {
+        return 1;
+    }
+    if stream.emit_event(sample, Instant::now()).is_err() {
         return stream.stop_with(TIMEOUT);
     }
-    stream.sequence += 1;
-    stream.events_published += 1;
     0
 }
 
@@ -482,27 +556,7 @@ pub fn serve(assets: Option<&ModelAssets>) -> io::Result<()> {
             }
             Ok::<_, io::Error>(())
         })?;
-    let (chunk_kind, channels, complex, event_channels) = input.stream_layout();
-    let row_width = if chunk_kind == csep::CHUNK {
-        2
-    } else {
-        1 + 2 * channels
-    };
-    let mut stream = Stream {
-        id,
-        stop,
-        deadline: Instant::now() + DEADLINE,
-        tx,
-        batch: Vec::with_capacity(csep::CHUNK_SAMPLES * row_width),
-        batched: 0,
-        chunk_kind,
-        channels,
-        complex,
-        sequence: 0,
-        published: 0,
-        event_channels,
-        events_published: 0,
-    };
+    let mut stream = Stream::new(id, stop, tx, input.stream_layout());
     let mut detail = [0u8; local::MAX_DIAGNOSTIC];
     let (mut status, count, events) = match input {
         Job::Analog(input) => {
@@ -511,6 +565,9 @@ pub fn serve(assets: Option<&ModelAssets>) -> io::Result<()> {
         }
         Job::Model(input, assets) => native_model_job(input, assets, &mut stream, &mut detail),
     };
+    if stream.outcome() == OK && stream.flush_events().is_err() {
+        status = TIMEOUT;
+    }
     if status == OK {
         if stream.flush().is_err() {
             status = TIMEOUT;
@@ -562,4 +619,48 @@ pub fn serve(assets: Option<&ModelAssets>) -> io::Result<()> {
     writer
         .join()
         .map_err(|_| io::Error::other("CSEP writer failed"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_after_first_event_and_flushes_on_size_or_age() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut stream = Stream::new(
+            csep::JobId {
+                run: 1,
+                generation: 1,
+            },
+            Arc::new(AtomicI32::new(OK)),
+            tx,
+            (csep::CHANNEL_CHUNK, 0, false, 1),
+        );
+        let now = Instant::now();
+        let point = || csep::EventPoint {
+            seconds: 0.0,
+            channel: 0,
+            state: 1,
+            strength: 0,
+        };
+        stream.emit_event(point(), now).unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.sequence, 0);
+        for _ in 0..csep::CHUNK_SAMPLES {
+            stream.emit_event(point(), now).unwrap();
+        }
+        let full = rx.try_recv().unwrap();
+        assert_eq!(full.sequence, 1);
+        assert_eq!(
+            u32::from_le_bytes(full.payload[..4].try_into().unwrap()),
+            64
+        );
+        stream.emit_event(point(), now).unwrap();
+        stream.flush_due_events(now + EVENT_LATENCY).unwrap();
+        let aged = rx.try_recv().unwrap();
+        assert_eq!(aged.sequence, 2);
+        assert_eq!(stream.events_published, 66);
+        assert!(rx.try_recv().is_err());
+    }
 }

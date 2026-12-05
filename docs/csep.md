@@ -107,7 +107,7 @@ little-endian u16 node IDs. Node 0 is ground and other IDs are rendered as
 LED, Clock, Switch, Resistor, Capacitor and Inductor, respectively. Placements
 name native instances in request order as `x1`, `x2` and so forth. The first gate
 output inside an HC08 at the first placement is `x1.x1.dy`. The worker binds
-each identifier to a previously verified resource. The client supplies no
+each identifier to a previously verified resource. The audited v1 catalog order determines slots 1–7. Slot 8 remains reserved for the independently pinned CIDER resource. The client supplies no
 source bytes, model paths or code-module paths for a placement.
 
 Numerical-device OP requires one or more placements of model 8, the two-pin
@@ -133,6 +133,8 @@ sequences, bounds and the declared total before treating any capture as
 complete. Partial chunks are provisional. EOF without a valid success terminal
 or a nonzero terminal invalidates the job capture.
 
+The worker publishes the first event immediately. Subsequent events flush at
+64 records, at the first solver callback after 5 ms, or at terminal completion.
 The worker buffers up to four outbound frames plus the current native chunk
 and the frame held by the writer. Pipe backpressure blocks transmission from
 the native callback with cancellation and deadline checks, while the control
